@@ -1,0 +1,103 @@
+version: '3.8'
+
+services:
+  keycloak-db:
+    image: postgres:15
+    container_name: keycloak-postgres
+    environment:
+      POSTGRES_DB: keycloak
+      POSTGRES_USER: keycloak
+      POSTGRES_PASSWORD: keycloak
+    volumes:
+      - keycloak-data:/var/lib/postgresql/data
+    networks:
+      - inventory-network
+    healthcheck:  
+      test: ["CMD-SHELL", "pg_isready -U keycloak -d keycloak"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  app-db:
+    image: postgres:15
+    container_name: inventory-app-db
+    environment:
+      POSTGRES_DB: inventoryapp
+      POSTGRES_USER: inventory
+      POSTGRES_PASSWORD: inventory
+    volumes:
+      - app-data:/var/lib/postgresql/data
+    networks:
+      - inventory-network
+    healthcheck:  
+      test: ["CMD-SHELL", "pg_isready -U inventory -d inventoryapp"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:22.0.5
+    container_name: inventory-keycloak
+    environment:
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://keycloak-db:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: keycloak
+      KC_HOSTNAME_STRICT: "false"
+      KC_HTTP_ENABLED: "true"
+      KC_HEALTH_ENABLED: "true"  # Enable health endpoints
+      KC_METRICS_ENABLED: "true"
+    command: start-dev
+    ports:
+      - "8080:8080"
+    depends_on:
+      keycloak-db:
+        condition: service_healthy  
+    networks:
+      - inventory-network
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/localhost/8080 && echo -e 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && cat <&3 | grep -q '200 OK'"]
+      interval: 15s
+      timeout: 10s
+      retries: 30
+      start_period: 120s  # Increased start period
+
+  inventory-service:
+    build: .
+    container_name: inventory-service
+    ports:
+      - "3002:3002"
+    environment:
+      - NODE_ENV=production
+      - PORT=3002
+      - DB_HOST=app-db
+      - DB_PORT=5432
+      - DB_NAME=inventoryapp
+      - DB_USER=inventory
+      - DB_PASSWORD=inventory
+      - KEYCLOAK_URL=http://keycloak:8080
+      - KEYCLOAK_REALM=inventory-realm
+      - KEYCLOAK_CLIENT_ID=inventory-service
+      - KEYCLOAK_CLIENT_SECRET=UQk6ENRBaq8BZJtA2jM9qjApB3IkCHHs
+    depends_on:
+      app-db:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    networks:
+      - inventory-network
+    restart: unless-stopped
+    volumes:
+      - ./logs:/app/logs
+
+volumes:
+  keycloak-data:
+  app-data:
+
+networks:
+  inventory-network:
+    driver: bridge
